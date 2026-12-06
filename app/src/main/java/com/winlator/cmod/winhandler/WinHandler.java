@@ -16,6 +16,7 @@ import com.winlator.cmod.inputcontrols.FakeInputWriter;
 import com.winlator.cmod.inputcontrols.GamepadState;
 import com.winlator.cmod.inputcontrols.UnifiedInputState;
 import com.winlator.cmod.math.Mathf;
+import com.winlator.cmod.widget.XServerView;
 import com.winlator.cmod.xserver.XServer;
 
 import android.content.Context;
@@ -288,8 +289,8 @@ public class WinHandler {
         if (!initReceived) return;
         accumulatedMouseDx.addAndGet(dx);
         accumulatedMouseDy.addAndGet(dy);
-        hasAccumulatedMouseMove = true;
         synchronized (actions) {
+            hasAccumulatedMouseMove = true;
             actions.notify();
         }
     }
@@ -761,7 +762,11 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 XServer xServer = activity.getXServer();
                 xServer.pointer.setX(x);
                 xServer.pointer.setY(y);
-                activity.getXServerView().requestRender();
+                // The native cursor only follows nativePointerMove, so push the
+                // position through as well; otherwise the visible cursor stays
+                // frozen at its last absolute position in relative mode.
+                XServerView view = activity.getXServerView();
+                if (view != null) view.setCursorPosition(x, y);
                 break;
             }
             default: {

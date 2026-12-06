@@ -204,6 +204,10 @@ android {
 dependencies {
     // Winlator’s dependencies
     implementation 'androidx.appcompat:appcompat:1.4.0'
+    // 2.0.1 collapses a wrap_content ConstraintLayout measured with UNSPECIFIED
+    // (i.e. inside a ScrollView) to zero height — that blanked the control
+    // settings panel. 2.1.4 matches ZalithLauncher.
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.preference:preference:1.2.1'
     implementation 'com.google.android.material:material:1.4.0'
     implementation 'com.github.luben:zstd-jni:1.5.2-3@aar'
@@ -212,6 +216,8 @@ dependencies {
     implementation 'androidx.activity:activity-ktx:1.4.0'
     implementation 'androidx.fragment:fragment-ktx:1.4.0'
     implementation files('libs/MidiSynth/MidiSynth.jar')
+    implementation files('libs/exp4j-0.4.9-SNAPSHOT.jar')
+    implementation 'com.github.Mathias-Boulay:virtual-joystick-android:1.14'
     implementation 'androidx.recyclerview:recyclerview:1.2.0'
     implementation 'com.squareup.retrofit2:retrofit:2.9.0'
     implementation 'com.squareup.retrofit2:converter-gson:2.9.0'

@@ -112,6 +112,14 @@ import com.winlator.cmod.widget.LogView;
 import com.winlator.cmod.widget.MagnifierView;
 import com.winlator.cmod.widget.TouchpadView;
 import com.winlator.cmod.widget.XServerView;
+import com.winlator.cmod.customcontrols.ControlLayout;
+import com.winlator.cmod.customcontrols.ControlLayoutsActivity;
+import com.winlator.cmod.customcontrols.WinlatorInputBridge;
+import com.winlator.cmod.customcontrols.compat.AllSettings;
+import com.winlator.cmod.customcontrols.compat.CallbackBridge;
+import com.winlator.cmod.customcontrols.compat.ContextExecutor;
+import com.winlator.cmod.customcontrols.compat.PathManager;
+import com.winlator.cmod.customcontrols.compat.Tools;
 import com.winlator.cmod.winhandler.MouseEventFlags;
 import com.winlator.cmod.winhandler.TaskManagerDialog;
 import com.winlator.cmod.winhandler.WinHandler;
@@ -123,6 +131,7 @@ import com.winlator.cmod.xenvironment.components.GuestProgramLauncherComponent;
 import com.winlator.cmod.xenvironment.components.RamBoosterComponent;
 import com.winlator.cmod.xenvironment.components.PulseAudioComponent;
 import com.winlator.cmod.xenvironment.components.SysVSharedMemoryComponent;
+import com.winlator.cmod.xserver.Cursor;
 import com.winlator.cmod.xserver.Drawable;
 import com.winlator.cmod.xenvironment.components.XServerComponent;
 import com.winlator.cmod.xenvironment.components.NetworkInfoUpdateComponent;
@@ -143,6 +152,8 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -157,6 +168,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     public static int NOTIFICATION_ID = -1;
     private XServerView xServerView;
     private InputControlsView inputControlsView;
+    private ControlLayout controlLayout;
     private TouchpadView touchpadView;
     private XEnvironment environment;
     private DrawerLayout drawerLayout;
@@ -233,7 +245,23 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     private boolean isDarkMode;
 
+    // Automatic relative mouse: relative while the running game hides the
+    // cursor (camera control), absolute as soon as a cursor is shown (menus).
+    private static final long AUTO_RELATIVE_POLL_MS = 250;
+    private boolean autoRelativeMouse;
+    private boolean autoRelativeRunning;
+    private boolean lastAutoRelative;
+    private final Runnable autoRelativePollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!autoRelativeRunning || isFinishing() || isDestroyed()) return;
+            updateAutoRelativeMouse();
+            xServerView.postDelayed(this, AUTO_RELATIVE_POLL_MS);
+        }
+    };
+
     private InGameControlsEditor inGameControlsEditor;
+
     private final ActivityResultLauncher<String> inGameIconPickerLauncher = registerForActivityResult(
             new ActivityResultContracts.GetContent(),
             uri -> {
@@ -334,6 +362,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         com.winlator.cmod.core.ProcessHelper.killAllWineProcesses();
         AppUtils.hideSystemUI(this);
         AppUtils.keepScreenOn(this);
+        com.winlator.cmod.customcontrols.compat.MainActivity.setCurrentActivity(this);
 
         Intent serviceIntent = new Intent(this, EmulationService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -353,6 +382,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
         
         setContentView(R.layout.xserver_display_activity);
+        // The window can come back inset by the system bars; re-apply immersive
+        // mode so the overlay uses the same coordinate space as the editor.
+        AppUtils.hideSystemUI(this);
 
         preloaderDialog = new PreloaderDialog(this);
 
@@ -677,7 +709,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                     if (winStarted[0]) return;
                     winStarted[0] = true;
                     Log.d("XServerDisplayActivity", "startup screen closed");
-                    if (xServerView != null) xServerView.setCursorVisible(true);
+                    if (xServerView != null) xServerView.setCursorVisible(!xServer.isRelativeMouseMovement());
                     preloaderDialog.closeOnUiThread();
                 }, closeAt);
             }
@@ -882,8 +914,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     @Override
     public void onResume() {
         super.onResume();
+        // Re-apply immersive mode: the window can come back inset by the system
+        // bars, which would shift the control overlay away from the editor.
+        AppUtils.hideSystemUI(this);
         com.winlator.cmod.core.RefreshRateUtils.onActivityResumed(this);
         if (xServerView != null) xServerView.onResume();
+        if (autoRelativeMouse) startAutoRelativeMouse();
 
         if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(1000 * 60 * 60 * 24);
 
@@ -907,6 +943,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     @Override
     public void onPause() {
         super.onPause();
+        stopAutoRelativeMouse();
         if (xServerView != null) xServerView.onPause();
 
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
@@ -994,6 +1031,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     @Override
     protected void onDestroy() {
+        com.winlator.cmod.customcontrols.compat.MainActivity.setCurrentActivity(null);
         // Log Manager: close this session's log and dump the app's logcat next to it.
         com.winlator.cmod.logs.SessionLog.stop(this, true);
         if (usbRumbleClaimed) {
@@ -1058,6 +1096,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 drawerLayout.closeDrawers();
                 break;
             case R.id.main_menu_input_controls:
+                startActivity(new Intent(this, ControlLayoutsActivity.class));
+                drawerLayout.closeDrawers();
+                break;
+            case R.id.main_menu_touch_settings:
                 showInputControlsDialog();
                 drawerLayout.closeDrawers();
                 break;
@@ -1327,6 +1369,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             touchpadView.requestPointerCapture();
         else if (!hasFocus)
             touchpadView.releasePointerCapture();
+        CallbackBridge.setGrabbing(hasFocus && cursorLock);
     }
 
     // private void extractInputDLLs() {
@@ -1607,7 +1650,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         handler.postDelayed(() -> {
             if (!isFinishing() && !isDestroyed() && preloaderDialog.isShowing()) {
                 Log.d("XServerDisplayActivity", "startup screen closed by watchdog");
-                if (xServerView != null) xServerView.setCursorVisible(true);
+                if (xServerView != null) xServerView.setCursorVisible(!xServer.isRelativeMouseMovement());
                 preloaderDialog.closeOnUiThread();
             }
         }, 60000);
@@ -1625,8 +1668,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
     private void setupUI() {
         FrameLayout rootView = findViewById(R.id.FLXServerDisplay);
+        // Relative mouse movement is a per-device preference (absolute cursor on
+        // the desktop, relative camera in games), so restore it before anything
+        // reads it and keep the X server in sync from the first frame.
+        isRelativeMouseMovement = preferences.getBoolean("relative_mouse_movement", isRelativeMouseMovement);
+        autoRelativeMouse = preferences.getBoolean("auto_relative_mouse", true);
+        xServer.setRelativeMouseMovement(autoRelativeMouse ? false : isRelativeMouseMovement);
         xServerView = new XServerView(this, xServer);
-        xServerView.setCursorVisible(false);
+        // XServerView.onPointerMove is what feeds the native cursor renderer, so
+        // the cursor must not start hidden in absolute mode: it would stay both
+        // invisible and stuck at its initial position. In relative mode the game
+        // owns the mouse and draws its own cursor.
+        xServerView.setCursorVisible(!xServer.isRelativeMouseMovement());
         if (shortcut != null) {
             xServerView.setUnviewableWMClass("explorer.exe");
         }
@@ -1643,6 +1696,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         touchpadView = new TouchpadView(this, xServer, timeoutHandler, hideControlsRunnable);
         touchpadView.setSensitivity(globalCursorSpeed);
         touchpadView.setMouseEnabled(!isMouseDisabled);
+        // Virtual mouse: the touch surface only moves the cursor; LMB/RMB come
+        // from the on-screen control buttons.
+        boolean virtualMouseMode = preferences.getBoolean("virtual_mouse_mode", true);
+        touchpadView.setVirtualMouseMode(virtualMouseMode);
         touchpadView.setFourFingersTapCallback(() -> {
             if (!drawerLayout.isDrawerOpen(GravityCompat.START)) drawerLayout.openDrawer(GravityCompat.START);
         });
@@ -1656,7 +1713,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         touchpadView.setOnCapturedPointerListener(cursorLock ? capturedPointerListener : null);
         touchpadView.setFocusable(true);
         touchpadView.setFocusableInTouchMode(true);
-        rootView.addView(touchpadView);
+        // The touchpad is added in setupControlLayout: when the ported control
+        // overlay is on it becomes a child of that overlay, so Android splits
+        // the pointers between its buttons and the touchpad (one finger can
+        // drag the cursor while another presses LMB/RMB). Without the overlay
+        // it is added directly to the root view.
 
         inputControlsView = new InputControlsView(this, timeoutHandler, hideControlsRunnable);
         inputControlsView.setOverlayOpacity(preferences.getFloat("overlay_opacity", InputControlsView.DEFAULT_OVERLAY_OPACITY));
@@ -1666,6 +1727,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         radialWheelManager = new RadialWheelManager(inputControlsView, RadialWheelConfig.loadGlobal(this));
         inputControlsView.setRadialWheelManager(radialWheelManager);
         rootView.addView(inputControlsView);
+
+        // The Zalith/Yukari style layout replaces the legacy touch overlay. The
+        // legacy view stays attached (but undrawn) so physical gamepads and
+        // hardware-keyboard bindings keep flowing through the same profile.
+        inputControlsView.setShowTouchscreenControls(false);
+        setupControlLayout(rootView);
+        if (autoRelativeMouse) startAutoRelativeMouse();
 
 
         startTouchscreenTimeout();
@@ -1899,21 +1967,192 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         ViewGroup dialogViewGroup = (ViewGroup) dialog.getWindow().getDecorView().findViewById(android.R.id.content);
         setTextColorForDialog(dialogViewGroup, textColor);
 
+        final CheckBox cbAutoRelativeMouse = dialog.findViewById(R.id.CBAutoRelativeMouse);
+        cbAutoRelativeMouse.setChecked(autoRelativeMouse);
+
         final CheckBox cbRelativeMouseMovement = dialog.findViewById(R.id.CBRelativeMouseMovement);
-        cbRelativeMouseMovement.setChecked(isRelativeMouseMovement);
+        cbRelativeMouseMovement.setChecked(isRelativeMouseMovement && !autoRelativeMouse);
+        cbRelativeMouseMovement.setEnabled(!autoRelativeMouse);
 
         final CheckBox cbMouseEnabled = dialog.findViewById(R.id.CBMouseEnabled);
         cbMouseEnabled.setChecked(!isMouseDisabled);
 
+        // The two modes are exclusive: the automatic one needs the game to hide
+        // the cursor, the manual one forces relative movement everywhere.
+        cbAutoRelativeMouse.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            cbRelativeMouseMovement.setEnabled(!isChecked);
+            if (isChecked) cbRelativeMouseMovement.setChecked(false);
+        });
+
         dialog.setOnConfirmCallback(() -> {
-            isRelativeMouseMovement = cbRelativeMouseMovement.isChecked();
-            xServer.setRelativeMouseMovement(isRelativeMouseMovement);
+            autoRelativeMouse = cbAutoRelativeMouse.isChecked();
+            isRelativeMouseMovement = !autoRelativeMouse && cbRelativeMouseMovement.isChecked();
+            preferences.edit()
+                    .putBoolean("auto_relative_mouse", autoRelativeMouse)
+                    .putBoolean("relative_mouse_movement", isRelativeMouseMovement)
+                    .apply();
+
+            if (autoRelativeMouse) {
+                // Apply the detected state on the next poll tick (and immediately).
+                lastAutoRelative = false;
+                updateAutoRelativeMouse();
+                startAutoRelativeMouse();
+            } else {
+                stopAutoRelativeMouse();
+                applyRelativeMouseMode(isRelativeMouseMovement);
+            }
 
             isMouseDisabled = !cbMouseEnabled.isChecked();
             touchpadView.setMouseEnabled(!isMouseDisabled);
         });
 
         dialog.show();
+    }
+
+    /**
+     * Switches between relative (camera) and absolute (pointer) mouse movement
+     * from what the running game shows: a hidden/blank cursor means it owns the
+     * mouse for camera control, a visible cursor means the player needs to aim
+     * at menu items again.
+     */
+    private void updateAutoRelativeMouse() {
+        boolean relative = isGameCursorHidden();
+        if (relative != lastAutoRelative) {
+            lastAutoRelative = relative;
+            Log.d("AutoRelativeMouse", relative
+                    ? "game cursor hidden -> relative mouse movement"
+                    : "game cursor visible -> absolute mouse movement");
+        }
+        applyRelativeMouseMode(relative);
+    }
+
+    private void applyRelativeMouseMode(boolean relative) {
+        if (xServer.isRelativeMouseMovement() == relative) return;
+        xServer.setRelativeMouseMovement(relative);
+        // The rendered X11 cursor is meaningless (and stale) while the game owns
+        // the mouse, so hide it in relative mode and show it again when the user
+        // goes back to absolute cursor movement.
+        if (xServerView != null) xServerView.setCursorVisible(!relative);
+    }
+
+    private void startAutoRelativeMouse() {
+        if (autoRelativeRunning || xServerView == null) return;
+        autoRelativeRunning = true;
+        xServerView.removeCallbacks(autoRelativePollRunnable);
+        xServerView.post(autoRelativePollRunnable);
+    }
+
+    private void stopAutoRelativeMouse() {
+        autoRelativeRunning = false;
+        if (xServerView != null) xServerView.removeCallbacks(autoRelativePollRunnable);
+    }
+
+    private boolean isGameCursorHidden() {
+        WindowManager windowManager = xServer.windowManager;
+        Window window = windowManager.getFocusedWindow();
+        // Nothing focused means the Wine desktop: never treat that as camera mode.
+        if (window == null || window.id == windowManager.rootWindow.id) return false;
+        Cursor cursor = resolveCursor(window);
+        return cursor != null && isBlankCursor(cursor);
+    }
+
+    private Cursor resolveCursor(Window window) {
+        Window root = xServer.windowManager.rootWindow;
+        for (Window current = window; current != null; current = current.getParent()) {
+            Cursor cursor = current.attributes.getCursor();
+            if (cursor != null) return cursor;
+            if (current.id == root.id) break;
+        }
+        return null;
+    }
+
+    /**
+     * A game hides the pointer by installing a blank (fully transparent) cursor
+     * instead of removing it, so an empty mask or a 1x1 image is the reliable
+     * "the game wants raw mouse movement, not a pointer" signal.
+     */
+    private static boolean isBlankCursor(Cursor cursor) {
+        if (!cursor.isVisible()) return true;
+        Drawable image = cursor.cursorImage != null ? cursor.cursorImage : cursor.sourceImage;
+        if (image != null && image.width <= 1 && image.height <= 1) return true;
+        return cursor.maskImage != null && isEmptyImage(cursor.maskImage);
+    }
+
+    private static boolean isEmptyImage(Drawable image) {
+        ByteBuffer data = image.getData();
+        if (data == null) return false;
+        IntBuffer pixels = data.asIntBuffer();
+        for (int i = 0; i < pixels.capacity(); i++) {
+            if (pixels.get(i) != 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Toggles the virtual mouse: when on, the touch surface only moves the
+     * cursor and left/right clicks come from the on-screen control buttons.
+     * Bound to the layout's "Mouse" special button.
+     */
+    public void toggleVirtualMouse() {
+        boolean enabled = !touchpadView.isVirtualMouseMode();
+        touchpadView.setVirtualMouseMode(enabled);
+        preferences.edit().putBoolean("virtual_mouse_mode", enabled).apply();
+        AppUtils.showToast(this, enabled ? R.string.control_mouseon : R.string.control_mouseoff);
+    }
+
+    /**
+     * Adds the ported Zalith/Yukari style overlay and routes its input into
+     * Winlator's X11 pipeline.
+     */
+    private void setupControlLayout(FrameLayout rootView) {
+        ContextExecutor.setContext(this);
+        AllSettings.init(this);
+        PathManager.init(this);
+        Tools.initMetrics(this);
+
+        CallbackBridge.setInputBridge(new WinlatorInputBridge(xServer));
+        CallbackBridge.setGrabbing(cursorLock);
+
+        // The overlay is on by default; the user can turn it off in Touch & Gyro settings.
+        if (!AllSettings.getCustomControlsEnabled().getValue()) {
+            controlLayout = null;
+            // Below the legacy input overlay (added before this call), so its
+            // buttons stay reachable while the touchpad navigates.
+            rootView.addView(touchpadView, 1);
+            return;
+        }
+
+        controlLayout = new ControlLayout(this);
+        controlLayout.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        controlLayout.setGameSurface(xServerView);
+        controlLayout.setModifiable(false);
+
+        // The touchpad must be the FIRST child. FrameLayout dispatches touches
+        // to its children in reverse order, so the buttons loaded afterwards are
+        // hit-tested before it: Android hands each pointer to the button under
+        // it and only empty screen space reaches the touchpad. Adding it last
+        // (or relying on translationZ alone) let the full-screen touchpad grab
+        // the ACTION_DOWN and swallow every button press.
+        controlLayout.addView(touchpadView, 0);
+
+        String path = AllSettings.getDefaultCtrl().getValue();
+        if (path == null || path.isEmpty() || !new File(path).exists()) path = null;
+        try {
+            controlLayout.loadLayout(path);
+        } catch (Exception e) {
+            Log.e("XServerDisplayActivity", "Failed to load the control layout", e);
+            try {
+                controlLayout.loadLayout((String) null);
+            } catch (Exception ignored) {
+            }
+        }
+
+        controlLayout.setControlVisible(true);
+        // Layout formulas are authored against one reference screen; scale the
+        // whole layout so it fits this screen's ratio, resolution and density.
+        controlLayout.fitToScreen();
+        rootView.addView(controlLayout);
     }
 
     private void showInputControlsDialog() {
@@ -1952,7 +2191,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         loadProfileSpinner.run();
 
         final CheckBox cbShowTouchscreenControls = dialog.findViewById(R.id.CBShowTouchscreenControls);
-        cbShowTouchscreenControls.setChecked(inputControlsView.isShowTouchscreenControls());
+        cbShowTouchscreenControls.setChecked(AllSettings.getCustomControlsEnabled().getValue());
 
         final CheckBox cbEnableTimeout = dialog.findViewById(R.id.CBEnableTimeout);
         cbEnableTimeout.setChecked(preferences.getBoolean("touchscreen_timeout_enabled", false));
@@ -2120,7 +2359,19 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         });
 
         dialog.setOnConfirmCallback(() -> {
-            inputControlsView.setShowTouchscreenControls(cbShowTouchscreenControls.isChecked());
+            // The Zalith/Yukari layout replaces the legacy touch overlay; keep the
+            // legacy view undrawn so only one set of controls is on screen.
+            inputControlsView.setShowTouchscreenControls(false);
+
+            boolean controlsEnabled = cbShowTouchscreenControls.isChecked();
+            AllSettings.getCustomControlsEnabled().put(controlsEnabled).save();
+            if (controlLayout != null) {
+                // Hide the buttons but keep the layout (and the touchpad child)
+                // attached, so the cursor keeps working when the overlay is off.
+                controlLayout.setVisibility(View.VISIBLE);
+                controlLayout.setControlVisible(controlsEnabled);
+            }
+
             boolean isTimeoutEnabled = cbEnableTimeout.isChecked();
             boolean isHapticsEnabled = cbEnableHaptics.isChecked();
 
@@ -2136,7 +2387,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             gyroDeadzone = sbGyroDeadzone.getProgress() / 200.0f;
 
             SharedPreferences.Editor editor = preferences.edit();
-            editor.putBoolean("show_touchscreen_controls_enabled", cbShowTouchscreenControls.isChecked());
+            editor.putBoolean("custom_controls_enabled", controlsEnabled);
             editor.putBoolean("touchscreen_timeout_enabled", isTimeoutEnabled);
             editor.putBoolean("touchscreen_haptics_enabled", isHapticsEnabled);
             editor.putBoolean("gyro_enabled", isGyroEnabled);
@@ -2306,10 +2557,18 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
 
         drawerLayout.closeDrawers();
         showInputControls(profile);
+        // The editor works on the legacy InputControlsView. Hide the ported
+        // overlay (and the touchpad it contains) while it is open, otherwise
+        // the touchpad would consume the touches meant for the editor canvas.
+        if (controlLayout != null) controlLayout.setVisibility(View.GONE);
         FrameLayout container = findViewById(R.id.FLXServerDisplay);
         final ControlsProfile finalProfile = profile;
         inGameControlsEditor = new InGameControlsEditor(this, container, inputControlsView, finalProfile, () -> {
             inGameControlsEditor = null;
+            if (controlLayout != null) {
+                controlLayout.setVisibility(View.VISIBLE);
+                controlLayout.setControlVisible(AllSettings.getCustomControlsEnabled().getValue());
+            }
             showInputControls(finalProfile);
         });
     }

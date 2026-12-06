@@ -11,6 +11,9 @@
     <string name="shortcuts">Shortcuts</string>
     <string name="containers">Containers</string>
     <string name="input_controls">Input Controls</string>
+    <string name="touch_settings">Touch &amp; Gyro Settings</string>
+    <string name="control_mouseon">Virtual mouse on</string>
+    <string name="control_mouseoff">Virtual mouse off</string>
     <string name="no_items_to_display">No items to display</string>
     <string name="new_container">New Container</string>
     <string name="edit_container">Edit Container</string>
@@ -72,6 +75,7 @@
     <string name="display_and_session">Display &amp; Session</string>
     <string name="mouse_settings">Mouse Settings</string>
     <string name="relative_mouse_movement">Relative Mouse Movement</string>
+    <string name="auto_relative_mouse">Automatic (relative only while a game hides the cursor)</string>
     <string name="toggle_switch">Toggle Switch</string>
     <string name="profile_exported_to">Profile exported to</string>
     <string name="unable_to_import_profile">Unable to import profile</string>

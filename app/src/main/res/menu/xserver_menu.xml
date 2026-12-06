@@ -10,6 +10,10 @@
             android:id="@+id/main_menu_input_controls"
             android:title="@string/input_controls" />
         <item
+            android:icon="@drawable/icon_settings"
+            android:id="@+id/main_menu_touch_settings"
+            android:title="@string/touch_settings" />
+        <item
             android:icon="@drawable/ic_mouse"
             android:id="@+id/main_menu_mouse_settings"
             android:title="@string/mouse_settings" />

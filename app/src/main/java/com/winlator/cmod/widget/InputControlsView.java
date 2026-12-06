@@ -605,6 +605,10 @@ public class InputControlsView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         resetTouchscreenTimeout();
+        // The legacy touch overlay is disabled: let the touchpad (a sibling
+        // below) receive the gesture directly so multi-touch keeps working.
+        if (profile == null || !isShowTouchscreenControls()) return false;
+
         if (!editMode && radialWheelManager != null && radialWheelManager.hasActiveWheel()) {
             if (radialWheelManager.handleTouchEvent(event)) return true;
         }

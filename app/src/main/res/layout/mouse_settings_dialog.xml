@@ -6,6 +6,14 @@
     android:padding="8dp">
 
     <CheckBox
+        android:id="@+id/CBAutoRelativeMouse"
+        style="@style/CheckBox"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="10dp"
+        android:text="@string/auto_relative_mouse" />
+
+    <CheckBox
         android:id="@+id/CBRelativeMouseMovement"
         style="@style/CheckBox"
         android:layout_width="match_parent"

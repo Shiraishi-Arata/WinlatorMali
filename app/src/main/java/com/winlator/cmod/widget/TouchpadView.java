@@ -34,6 +34,7 @@ public class TouchpadView extends View {
     public static final short MAX_TAP_MILLISECONDS = 200;
     public static final float CURSOR_ACCELERATION = 1.25f;
     public static final byte CURSOR_ACCELERATION_THRESHOLD = 6;
+    private static final short VIRTUAL_SCROLL_STEP = 100;
     private final Finger[] fingers = new Finger[MAX_FINGERS];
     private byte numFingers = 0;
     private float sensitivity = 1.0f;
@@ -58,6 +59,35 @@ public class TouchpadView extends View {
     private float resolutionScale;
     private static final int UPDATE_FORM_DELAYED_TIME = 50;
     private boolean mouseEnabled = true;
+
+    /**
+     * Yukari/Zalith style virtual mouse.
+     *
+     * When enabled the touch surface is navigation only: one finger drags the
+     * cursor like a laptop touchpad (or rotates the camera in relative mode)
+     * and two fingers scroll outside games. Taps, two-finger taps, long presses
+     * and pinch gestures never produce a mouse button. Left/right/middle click
+     * come exclusively from the on-screen control buttons, which are separate
+     * views, so the navigation finger can stay on the screen while clicking.
+     */
+    private boolean virtualMouseMode = true;
+
+    public boolean isVirtualMouseMode() {
+        return virtualMouseMode;
+    }
+
+    public void setVirtualMouseMode(boolean virtualMouseMode) {
+        if (this.virtualMouseMode == virtualMouseMode) return;
+        this.virtualMouseMode = virtualMouseMode;
+        clearFingers();
+    }
+
+    private void clearFingers() {
+        for (byte i = 0; i < MAX_FINGERS; i++) fingers[i] = null;
+        numFingers = 0;
+        scrollAccumY = 0;
+        scrolling = false;
+    }
 
     private Handler timeoutHandler; // Reference to the activity's timeout handler
     private Runnable hideControlsRunnable; // Runnable to hide the controls
@@ -207,6 +237,9 @@ public class TouchpadView extends View {
 
         if (toolType == MotionEvent.TOOL_TYPE_STYLUS) {
             return handleStylusEvent(event);
+        } else if (virtualMouseMode) {
+            // Navigation only: the on-screen buttons emit the mouse buttons.
+            return handleVirtualMouseEvent(event);
         } else if (isTouchscreenMode) {
             return handleTouchscreenEvent(event);
         } else {
@@ -375,6 +408,140 @@ public class TouchpadView extends View {
         return true;
     }
 
+    /**
+     * Virtual mouse touch handling. Only navigation is produced here:
+     *
+     * <ul>
+     *   <li>One finger: relative cursor movement (or camera rotation when the
+     *       X server uses relative mouse movement).</li>
+     *   <li>Two fingers (absolute cursor mode only): scroll wheel, so the
+     *       desktop and menus can be scrolled without ever clicking.</li>
+     *   <li>In relative mode extra fingers are ignored instead of turning into
+     *       a scroll: while aiming, an accidental second finger must not stop
+     *       the camera or fire the wheel.</li>
+     * </ul>
+     *
+     * No ACTION_UP / tap / long press path ever emits a mouse button.
+     */
+    private boolean handleVirtualMouseEvent(MotionEvent event) {
+        // A physical mouse keeps the stock handling: the virtual mouse is only
+        // about finger navigation.
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return handleTouchpadEvent(event);
+
+        int actionIndex = event.getActionIndex();
+        int pointerId = event.getPointerId(actionIndex);
+        if (pointerId >= MAX_FINGERS) return true;
+
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                scrollAccumY = 0;
+                scrolling = false;
+                // A pointer id is reused only after its up/cancel, but guard the
+                // counter anyway so a stray duplicate down cannot desync it.
+                if (fingers[pointerId] == null) numFingers++;
+                fingers[pointerId] = new Finger(event.getX(actionIndex), event.getY(actionIndex));
+                break;
+
+            case MotionEvent.ACTION_MOVE:
+                for (byte i = 0; i < MAX_FINGERS; i++) {
+                    if (fingers[i] == null) continue;
+                    int pointerIndex = event.findPointerIndex(i);
+                    if (pointerIndex < 0) {
+                        // The pointer left this view's stream (e.g. was lifted
+                        // or got captured by a control button).
+                        fingers[i] = null;
+                        if (numFingers > 0) numFingers--;
+                    } else {
+                        fingers[i].update(event.getX(pointerIndex), event.getY(pointerIndex));
+                    }
+                }
+                handleVirtualMouseMove();
+                break;
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                // Four-finger tap still opens the drawer: it is not a mouse
+                // button, it is the overlay's menu shortcut.
+                if (numFingers >= 4 && fourFingersTapCallback != null) {
+                    boolean allTaps = true;
+                    for (byte i = 0; i < MAX_FINGERS; i++) {
+                        if (fingers[i] != null && !fingers[i].isTap()) {
+                            allTaps = false;
+                            break;
+                        }
+                    }
+                    if (allTaps) fourFingersTapCallback.run();
+                }
+                if (fingers[pointerId] != null) {
+                    fingers[pointerId] = null;
+                    if (numFingers > 0) numFingers--;
+                }
+                if (numFingers <= 0) {
+                    numFingers = 0;
+                    scrollAccumY = 0;
+                    scrolling = false;
+                }
+                break;
+
+            case MotionEvent.ACTION_CANCEL:
+                clearFingers();
+                break;
+        }
+        return true;
+    }
+
+    private void handleVirtualMouseMove() {
+        if (numFingers <= 0) return;
+
+        // Two-finger scrolling is only meaningful on a desktop-like pointer.
+        // In relative (camera) mode keep the single navigation finger in charge.
+        if (numFingers >= 2 && !xServer.isRelativeMouseMovement()) {
+            Finger first = null, second = null;
+            for (byte i = 0; i < MAX_FINGERS; i++) {
+                if (fingers[i] == null) continue;
+                if (first == null) first = fingers[i];
+                else if (second == null) { second = fingers[i]; break; }
+            }
+            if (first == null || second == null) return;
+
+            float currentY = (first.y + second.y) * 0.5f;
+            float previousY = (first.lastY + second.lastY) * 0.5f;
+            scrollAccumY += currentY - previousY;
+            if (scrollAccumY <= -VIRTUAL_SCROLL_STEP) {
+                xServer.injectPointerButtonPress(Pointer.Button.BUTTON_SCROLL_DOWN);
+                xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_SCROLL_DOWN);
+                scrollAccumY = 0;
+            } else if (scrollAccumY >= VIRTUAL_SCROLL_STEP) {
+                xServer.injectPointerButtonPress(Pointer.Button.BUTTON_SCROLL_UP);
+                xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_SCROLL_UP);
+                scrollAccumY = 0;
+            }
+            scrolling = true;
+            return;
+        }
+
+        scrolling = false;
+        Finger navigationFinger = null;
+        for (byte i = 0; i < MAX_FINGERS; i++) {
+            if (fingers[i] != null) { navigationFinger = fingers[i]; break; }
+        }
+        if (navigationFinger == null) return;
+
+        int dx = navigationFinger.deltaX();
+        int dy = navigationFinger.deltaY();
+        if (dx == 0 && dy == 0) return;
+
+        if (xServer.isRelativeMouseMovement()) {
+            // The same call the legacy overlay uses: mouse_event(MOVE, dx, dy)
+            // is what a game with a captured mouse turns into camera rotation.
+            WinHandler winHandler = xServer.getWinHandler();
+            if (winHandler != null) winHandler.mouseEvent(MouseEventFlags.MOVE, dx, dy, 0);
+        } else {
+            xServer.injectPointerMoveDelta(dx, dy);
+        }
+    }
+
     private boolean handleTouchscreenEvent(MotionEvent event) {
         int action = event.getActionMasked();
 
@@ -532,7 +699,8 @@ public class TouchpadView extends View {
                 }
                 scrolling = true;
             }
-            else if (currDistance >= MAX_TWO_FINGERS_SCROLL_DISTANCE && !xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT) &&
+            else if (currDistance >= MAX_TWO_FINGERS_SCROLL_DISTANCE &&
+                     !xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT) &&
                      finger2.travelDistance() < MAX_TAP_TRAVEL_DISTANCE) {
                 pressPointerButtonLeft(finger1);
                 skipPointerMove = true;

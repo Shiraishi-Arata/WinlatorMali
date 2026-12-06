@@ -46,6 +46,7 @@ import com.winlator.cmod.core.ImageUtils;
 import com.winlator.cmod.core.PreloaderDialog;
 import com.winlator.cmod.container.ContainerManager;
 import com.winlator.cmod.core.WineThemeManager;
+import com.winlator.cmod.customcontrols.ControlLayoutsActivity;
 import com.winlator.cmod.xenvironment.ImageFsInstaller;
 
 import java.io.File;
@@ -481,7 +482,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
                 show(new ContainersFragment(), false);  // Forward animation
                 break;
             case R.id.main_menu_input_controls:
-                show(new InputControlsFragment(selectedProfileId), false);  // Forward animation
+                startActivity(new Intent(this, ControlLayoutsActivity.class));
                 break;
             case R.id.main_menu_contents:
                 show(new ContentsFragment(), false);  // Forward animation

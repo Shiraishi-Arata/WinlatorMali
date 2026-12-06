@@ -116,6 +116,16 @@ public class XServerView extends SurfaceView implements SurfaceHolder.Callback, 
         nativeSetCursorVisible(cursorVisible);
     }
 
+    /**
+     * Moves the rendered cursor without going through the pointer-move
+     * throttling or the relative-mode / visibility guards. Used for the cursor
+     * position reported back by winhandler.exe, which is the only source of
+     * cursor movement while the game owns a captured mouse.
+     */
+    public void setCursorPosition(int x, int y) {
+        nativePointerMove(x, y);
+    }
+
     public void setScreenOffsetYRelativeToCursor(boolean screenOffsetYRelativeToCursor) {
         nativeSetScreenOffsetYRelativeToCursor(screenOffsetYRelativeToCursor);
     }
